@@ -6,6 +6,7 @@
 #include <vector>
 #include <optional>
 #include <chrono>
+#include <random>
 #include <thread>
 
 #include "logger.h"
@@ -16,10 +17,15 @@
 class DbConnection {
   public:
     DbConnection(const std::string &connStr) {
-        LOG << "Connection object created.";
+        LOG << "DbConnection created.";
     }
     std::string query(const std::string &key) {
-        return "Value_for_" + key; // stub
+        // Simulate work with a random delay
+        thread_local std::mt19937 gen(std::random_device{}());
+        std::uniform_int_distribution<> distrib(200, 1000); // ms
+        auto sleep_duration = std::chrono::milliseconds(distrib(gen));
+        std::this_thread::sleep_for(sleep_duration);
+        return "Value_for_" + key;
     }
 };
 
@@ -41,22 +47,19 @@ class ConnectionPool {
 
     DbConnection *
     acquire(std::optional<std::chrono::milliseconds> timeout = std::nullopt) {
-        LOG << "Attempting to acquire connection...";
         std::unique_lock lock(mtx);
         if (timeout) {
-            LOG << "Waiting for connection with timeout...";
             if (!cv.wait_for(lock, *timeout, [&] { return available > 0; })) {
-                LOG << "Timeout occurred.";
+                LOG << "Timeout occurred while waiting for a connection.";
                 throw std::runtime_error(
                     "Timeout while waiting for a connection");
             }
         } else {
-            LOG << "Waiting for connection indefinitely...";
             cv.wait(lock, [&] { return available > 0; });
         }
         for (auto &conn : pool) {
             if (conn) {
-                LOG << "Connection acquired.";
+                // A log here would be too verbose. The caller can log if needed.
                 auto *c = conn.release();
                 available--;
                 return c;
@@ -70,7 +73,6 @@ class ConnectionPool {
         for (auto &slot : pool) {
             if (!slot) {
                 slot.reset(conn);
-                LOG << "Connection released back to pool.";
                 available++;
                 cv.notify_one();
                 return;
@@ -119,10 +121,14 @@ class DbAccessor {
 // ---------------------------------------------------------
 void worker(int id) {
     try {
+        auto start_time = std::chrono::high_resolution_clock::now();
         LOG << "Worker " << id << " starting.";
         std::string value =
             DbAccessor::instance().get("user_data_" + std::to_string(id));
         LOG << "Worker " << id << " got value: " << value;
+        auto end_time = std::chrono::high_resolution_clock::now();
+        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
+        LOG << "Worker " << id << " finished in " << duration.count() << " ms.";
     } catch (const std::exception &e) {
         LOG << "Worker " << id << " caught exception: " << e.what();
     }
@@ -132,7 +138,7 @@ int main() {
     LOG << "Application starting with 10 connections in pool.";
 
     std::vector<std::thread> threads;
-    for (int i = 0; i < 15; ++i) { // Create more workers than connections
+    for (int i = 0; i < 50; ++i) { // Create more workers than connections
         threads.emplace_back(worker, i);
     }
 
